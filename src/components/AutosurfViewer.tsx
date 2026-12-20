@@ -19,6 +19,9 @@ import {
   Wifi,
   AppWindow,
   MapPin,
+  Bot,
+  Cloud,
+  Info,
 } from 'lucide-react';
 import {
   WebsiteCampaign,
@@ -27,15 +30,64 @@ import {
   AntiCheatLogEntry,
   GeoStatus,
   SurfDeliveryMode,
+  SurfExecutionMode,
 } from '../types';
 import { antiCheatEngine } from '../services/antiCheatEngine';
 import { HumanVerificationModal } from './HumanVerificationModal';
 import { PAYMENTS_ENABLED } from '../config/appConfig';
+import {
+  ServerSurfSessionSnapshot,
+  createUnthrottledTicker,
+  requestOptionalWakeLock,
+  startServerSurfSession,
+  skipServerSurfSite,
+  stopServerSurfSession,
+} from '../utils/backgroundTimer';
+
+export interface TrafikAgentBridge {
+  version: string;
+  getState: () => {
+    userId: string;
+    executionMode: SurfExecutionMode;
+    isPaused: boolean;
+    pauseReason: string;
+    currentSite: { id: string; title: string; url: string; durationSec: number } | null;
+    remainingSec: number;
+    targetDuration: number;
+    sessionHitsCompleted: number;
+    sessionPointsEarned: number;
+    serverSynced: boolean;
+    serverSessionId: string | null;
+  };
+  getQueue: () => Array<{ id: string; title: string; url: string; durationSec: number }>;
+  setMode: (mode: SurfExecutionMode) => void;
+  pause: () => void;
+  resume: () => void;
+  skip: () => void;
+  syncNow: () => Promise<ServerSurfSessionSnapshot | null>;
+  endpoints: {
+    manifest: string;
+    start: string;
+    status: string;
+    claim: string;
+    skip: string;
+    stop: string;
+  };
+}
+
+declare global {
+  interface Window {
+    __TRAFIK_AGENT__?: TrafikAgentBridge;
+  }
+}
 
 interface AutosurfViewerProps {
   user: UserProfile;
   websites: WebsiteCampaign[];
   geoStatus?: GeoStatus | null;
+  serverSession?: ServerSurfSessionSnapshot | null;
+  onServerSessionUpdate?: (session: ServerSurfSessionSnapshot | null) => void;
+  onSyncServerSession?: () => Promise<ServerSurfSessionSnapshot | null>;
   onAwardPoints: (points: number, siteTitle: string) => void;
   onDeductSitePoints: (siteId: string, points: number) => void;
   onOpenPricing: () => void;
@@ -88,12 +140,24 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
   user,
   websites,
   geoStatus,
+  serverSession,
+  onServerSessionUpdate,
+  onSyncServerSession,
   onAwardPoints,
   onDeductSitePoints,
   onOpenPricing,
   onReportWebsite,
 }) => {
   const [lite4gMode, setLite4gMode] = useState<boolean>(detectInitialLite4G);
+  const [executionMode, setExecutionMode] = useState<SurfExecutionMode>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('tn_surf_exec_mode');
+      if (saved === 'background' || saved === 'agent' || saved === 'strict') {
+        return saved;
+      }
+    }
+    return 'background';
+  });
   const [deliveryMode, setDeliveryMode] = useState<SurfDeliveryMode>(() => {
     if (typeof localStorage !== 'undefined') {
       const saved = localStorage.getItem('tn_surf_delivery_mode');
@@ -102,6 +166,12 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
       }
     }
     return 'auto';
+  });
+  const [policyNoticeDismissed, setPolicyNoticeDismissed] = useState<boolean>(() => {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('tn_google_policy_notice_ack') === 'true';
+    }
+    return false;
   });
 
   // Only surf websites that passed compliance audit and have remaining points
@@ -127,7 +197,13 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     });
   }, [websites, lite4gMode]);
 
-  const [currentIdx, setCurrentIdx] = useState<number>(0);
+  const [currentIdx, setCurrentIdx] = useState<number>(() => {
+    if (typeof localStorage !== 'undefined') {
+      const saved = Number(localStorage.getItem('tn_surf_current_idx'));
+      if (Number.isInteger(saved) && saved >= 0) return saved;
+    }
+    return 0;
+  });
   const [visitNonce, setVisitNonce] = useState<number>(1);
   const [remainingSec, setRemainingSec] = useState<number>(30);
   const [targetDuration, setTargetDuration] = useState<number>(30);
@@ -142,8 +218,9 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
   const [challengeReason, setChallengeReason] = useState<string>('');
   const [reportModalOpen, setReportModalOpen] = useState<boolean>(false);
   const [reportSuccess, setReportSuccess] = useState<boolean>(false);
-  const [sessionPointsEarned, setSessionPointsEarned] = useState<number>(0);
-  const [sessionHitsCompleted, setSessionHitsCompleted] = useState<number>(0);
+  const [localPointsEarned, setLocalPointsEarned] = useState<number>(0);
+  const [localHitsCompleted, setLocalHitsCompleted] = useState<number>(0);
+  const [serverBackedActive, setServerBackedActive] = useState<boolean>(false);
 
   // RankBoostUp Managed Single Surf Window + Iframe Hybrid State
   const [forcedWindowSiteIds, setForcedWindowSiteIds] = useState<Record<string, boolean>>({});
@@ -165,16 +242,32 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
 
   const useManagedWindow = useMemo(() => {
     if (!currentSite) return false;
+    // In AI Agent / Background Cloud mode, never block the session waiting for a manual popup click
+    if (executionMode === 'agent') return false;
     if (deliveryMode === 'window') return true;
     if (deliveryMode === 'iframe') return Boolean(forcedWindowSiteIds[currentSite.id]);
     return currentSite.iframeAllowed === false || Boolean(forcedWindowSiteIds[currentSite.id]);
-  }, [currentSite, deliveryMode, forcedWindowSiteIds]);
+  }, [currentSite, deliveryMode, forcedWindowSiteIds, executionMode]);
 
-  const timerRef = useRef<number | null>(null);
   const showChallengeRef = useRef<boolean>(showChallenge);
   showChallengeRef.current = showChallenge;
   const useManagedWindowRef = useRef<boolean>(useManagedWindow);
   useManagedWindowRef.current = useManagedWindow;
+  const executionModeRef = useRef<SurfExecutionMode>(executionMode);
+  executionModeRef.current = executionMode;
+  const siteEndsAtRef = useRef<number>(Date.now() + 30000);
+  const serverClockOffsetRef = useRef<number>(0);
+  const isCompletingRef = useRef<boolean>(false);
+  const lastHeartbeatBucketRef = useRef<number>(-1);
+
+  const sessionPointsEarned = Math.max(
+    localPointsEarned,
+    serverSession?.totalPointsEarned ?? 0
+  );
+  const sessionHitsCompleted = Math.max(
+    localHitsCompleted,
+    serverSession?.totalHitsCompleted ?? 0
+  );
 
   const toggleLite4G = () => {
     setLite4gMode((prev) => {
@@ -196,10 +289,123 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     }
   };
 
-  // Sync paused state to anti-cheat engine
+  const changeExecutionMode = (mode: SurfExecutionMode) => {
+    setExecutionMode(mode);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('tn_surf_exec_mode', mode);
+    }
+    antiCheatEngine.setExecutionMode(mode);
+    if (mode === 'strict') {
+      setServerBackedActive(false);
+      void stopServerSurfSession(user.id);
+    } else {
+      if (showChallenge) {
+        setShowChallenge(false);
+      }
+      if (isPaused && (pauseReason.includes('latar belakang') || pauseReason.includes('kursor') || pauseReason.includes('Jendela'))) {
+        setIsPaused(false);
+        setPauseReason('');
+      }
+    }
+  };
+
+  // Sync execution mode & paused state to anti-cheat engine
+  useEffect(() => {
+    antiCheatEngine.setExecutionMode(executionMode);
+  }, [executionMode]);
+
   useEffect(() => {
     antiCheatEngine.setSurfPaused(isPaused || showChallenge || isGeoBlocked);
   }, [isPaused, showChallenge, isGeoBlocked]);
+
+  // Persist current queue index so reopening the browser resumes at the same site
+  useEffect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('tn_surf_current_idx', String(safeIdx));
+    }
+  }, [safeIdx]);
+
+  // Keep Screen Wake Lock active while visible & running (fails silently if unsupported)
+  useEffect(() => {
+    if (isPaused || isGeoBlocked || !currentSite) return;
+    let releaseLock: (() => void) | null = null;
+    let disposed = false;
+
+    const acquire = () => {
+      if (document.visibilityState !== 'visible') return;
+      requestOptionalWakeLock().then((release) => {
+        if (disposed) {
+          release?.();
+        } else {
+          releaseLock = release;
+        }
+      });
+    };
+
+    acquire();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') acquire();
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVis);
+      releaseLock?.();
+    };
+  }, [isPaused, isGeoBlocked, currentSite?.id]);
+
+  // Register & keep persistent server-side background surf session alive
+  // so leaving the tab, minimizing, or closing the browser NEVER stops the session!
+  useEffect(() => {
+    if (isGeoBlocked || approvedSites.length === 0) return;
+    if (executionMode === 'strict') {
+      setServerBackedActive(false);
+      return;
+    }
+    if (isPaused || showChallenge) return;
+
+    let cancelled = false;
+    startServerSurfSession({
+      userId: user.id,
+      mode: executionMode === 'agent' ? 'agent' : 'background',
+      agentLabel: executionMode === 'agent' ? 'AntiGravity Companion' : undefined,
+      surfRatio: user.surfRatio,
+      sites: approvedSites,
+      currentIdx: safeIdx,
+    }).then((snap) => {
+      if (cancelled || !snap) return;
+      setServerBackedActive(true);
+      serverClockOffsetRef.current = snap.serverTime - Date.now();
+      siteEndsAtRef.current = snap.siteEndsAt - serverClockOffsetRef.current;
+      setCurrentIdx(snap.currentIdx);
+      setTargetDuration(snap.targetDurationSec);
+      setRemainingSec(snap.remainingSec);
+      onServerSessionUpdate?.(snap);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [executionMode, isPaused, showChallenge, isGeoBlocked, user.id, user.surfRatio, approvedSites.length]);
+
+  // Keep local UI synced with incoming server session updates (e.g. after returning from another tab or reopening browser)
+  useEffect(() => {
+    if (!serverSession || executionMode === 'strict') return;
+    if (!serverSession.isRunning) {
+      setServerBackedActive(false);
+      return;
+    }
+    setServerBackedActive(true);
+    serverClockOffsetRef.current = serverSession.serverTime - Date.now();
+    siteEndsAtRef.current = serverSession.siteEndsAt - serverClockOffsetRef.current;
+    if (approvedSites.length > 0 && serverSession.currentIdx !== safeIdx) {
+      setCurrentIdx(serverSession.currentIdx % approvedSites.length);
+      setVisitNonce((n) => n + 1);
+    }
+    setTargetDuration(serverSession.targetDurationSec);
+    setRemainingSec(serverSession.remainingSec);
+  }, [serverSession, executionMode, approvedSites.length]);
 
   // Initialize anti-cheat engine strictly while Surf Mode is active & allowed
   useEffect(() => {
@@ -208,20 +414,22 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
       return;
     }
 
+    antiCheatEngine.setExecutionMode(executionModeRef.current);
+
     const unsubscribe = antiCheatEngine.subscribe((entry: AntiCheatLogEntry) => {
       setAntiCheatStatus(antiCheatEngine.getStatus());
 
-      if (entry.type === 'VISIBILITY_LOST') {
+      if (entry.type === 'VISIBILITY_LOST' && executionModeRef.current === 'strict') {
         setIsPaused(true);
         setPauseReason(
           'Tab browser di latar belakang. Kunjungan dijeda untuk memastikan tayangan asli.'
         );
       } else if (entry.type === 'VISIBILITY_RESTORED') {
-        if (!showChallengeRef.current) {
+        if (!showChallengeRef.current && executionModeRef.current === 'strict') {
           setIsPaused(false);
           setPauseReason('');
         }
-      } else if (entry.type === 'LOW_ENTROPY_DETECTED') {
+      } else if (entry.type === 'LOW_ENTROPY_DETECTED' && executionModeRef.current === 'strict') {
         setIsPaused(true);
         setPauseReason(
           'Aktivitas kursor nol terdeteksi. Silakan selesaikan pemeriksaan kehadiran.'
@@ -277,7 +485,10 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     if (!currentSite) return;
 
     setTargetDuration(currentSite.durationSec);
-    setRemainingSec(currentSite.durationSec);
+    if (!serverBackedActive) {
+      setRemainingSec(currentSite.durationSec);
+      siteEndsAtRef.current = Date.now() + currentSite.durationSec * 1000;
+    }
     setIframeLoaded(false);
 
     const targetUrl = buildVisitUrl(currentSite);
@@ -293,10 +504,17 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
 
     const loadTimeout = window.setTimeout(() => setIframeLoaded(true), lite4gMode ? 2200 : 3800);
     return () => window.clearTimeout(loadTimeout);
-  }, [safeIdx, visitNonce, currentSite?.id, useManagedWindow, lite4gMode]);
+  }, [safeIdx, visitNonce, currentSite?.id, useManagedWindow, lite4gMode, serverBackedActive]);
 
-  // If managed window is required but not open yet, pause cleanly until user launches 1x window
+  // If managed window is required (only in strict/manual window mode) and not open yet, pause cleanly
   useEffect(() => {
+    if (executionMode === 'background' || executionMode === 'agent') {
+      if (pauseReason.includes('Jendela')) {
+        setIsPaused(false);
+        setPauseReason('');
+      }
+      return;
+    }
     if (useManagedWindow && !surfWindowAlive && !isGeoBlocked) {
       setIsPaused(true);
       setPauseReason(
@@ -306,7 +524,7 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
       setIsPaused(false);
       setPauseReason('');
     }
-  }, [useManagedWindow, surfWindowAlive, isGeoBlocked]);
+  }, [useManagedWindow, surfWindowAlive, isGeoBlocked, executionMode]);
 
   const playChime = (type: 'success' | 'alert') => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -341,17 +559,26 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     }
   };
 
-  // Main countdown loop with anti-cheat heartbeat verification
+  // Unthrottled Web Worker wall-clock countdown loop (immune to background tab throttling)
   useEffect(() => {
     if (isPaused || showChallenge || isGeoBlocked || !currentSite) {
-      if (timerRef.current) clearInterval(timerRef.current);
       return;
     }
 
-    timerRef.current = window.setInterval(() => {
-      if (currentSite && remainingSec % 4 === 0) {
+    // Ensure local deadline is anchored if starting/resuming without active server clock
+    if (!serverBackedActive && siteEndsAtRef.current <= Date.now()) {
+      siteEndsAtRef.current = Date.now() + Math.max(1, remainingSec) * 1000;
+    }
+
+    const stopTicker = createUnthrottledTicker((now) => {
+      const nextRemaining = Math.max(0, Math.ceil((siteEndsAtRef.current - now) / 1000));
+      setRemainingSec(nextRemaining);
+
+      const heartbeatBucket = Math.floor(nextRemaining / 4);
+      if (nextRemaining > 0 && heartbeatBucket !== lastHeartbeatBucketRef.current) {
+        lastHeartbeatBucketRef.current = heartbeatBucket;
         const { valid } = antiCheatEngine.generateProofOfSurfHeartbeat(currentSite.id);
-        if (!valid) {
+        if (!valid && executionModeRef.current === 'strict') {
           setIsPaused(true);
           setPauseReason(
             'Pemeriksaan heartbeat integritas gagal. Menjaga distribusi poin adil.'
@@ -360,19 +587,35 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
         }
       }
 
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
+      if (nextRemaining <= 0 && !isCompletingRef.current) {
+        isCompletingRef.current = true;
+        if (serverBackedActive && executionModeRef.current !== 'strict' && onSyncServerSession) {
+          onSyncServerSession()
+            .then((snap) => {
+              if (snap) {
+                playChime('success');
+              } else {
+                handleSiteCompletion();
+              }
+            })
+            .finally(() => {
+              window.setTimeout(() => {
+                isCompletingRef.current = false;
+              }, 1200);
+            });
+        } else {
           handleSiteCompletion();
-          return 0;
+          window.setTimeout(() => {
+            isCompletingRef.current = false;
+          }, 800);
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
 
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
+      stopTicker();
     };
-  }, [isPaused, showChallenge, isGeoBlocked, currentSite, remainingSec]);
+  }, [isPaused, showChallenge, isGeoBlocked, currentSite?.id, serverBackedActive, onSyncServerSession]);
 
   const handleSiteCompletion = () => {
     if (!currentSite) return;
@@ -381,13 +624,14 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     onAwardPoints(earned, currentSite.title);
     onDeductSitePoints(currentSite.id, currentSite.pointsCostPerVisit);
 
-    setSessionPointsEarned((prev) => prev + earned);
-    setSessionHitsCompleted((prev) => prev + 1);
+    setLocalPointsEarned((prev) => Number((prev + earned).toFixed(2)));
+    setLocalHitsCompleted((prev) => prev + 1);
 
     antiCheatEngine.recordPointCredit(earned, currentSite.title);
     playChime('success');
 
-    if ((sessionHitsCompleted + 1) % 5 === 0) {
+    // Only enforce periodic modal challenge in Strict Foreground mode (never block AI Agent / Background runner)
+    if (executionModeRef.current === 'strict' && (localHitsCompleted + 1) % 5 === 0) {
       setIsPaused(true);
       setChallengeReason('Pemeriksaan Kehadiran Rutin (Setiap 5 Kunjungan)');
       setShowChallenge(true);
@@ -404,6 +648,23 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
 
   const nextSite = () => {
     if (approvedSites.length === 0) return;
+    if (serverBackedActive && executionModeRef.current !== 'strict') {
+      void skipServerSurfSite(user.id).then((snap) => {
+        if (snap) {
+          serverClockOffsetRef.current = snap.serverTime - Date.now();
+          siteEndsAtRef.current = snap.siteEndsAt - serverClockOffsetRef.current;
+          setCurrentIdx(snap.currentIdx % approvedSites.length);
+          setVisitNonce((n) => n + 1);
+          setTargetDuration(snap.targetDurationSec);
+          setRemainingSec(snap.remainingSec);
+          setIsPaused(false);
+          setPauseReason('');
+          setIframeLoaded(false);
+          onServerSessionUpdate?.(snap);
+        }
+      });
+      return;
+    }
     const nextIndex = (safeIdx + 1) % approvedSites.length;
     setCurrentIdx(nextIndex);
     setVisitNonce((n) => n + 1);
@@ -411,6 +672,7 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     if (nextSiteObj) {
       setTargetDuration(nextSiteObj.durationSec);
       setRemainingSec(nextSiteObj.durationSec);
+      siteEndsAtRef.current = Date.now() + nextSiteObj.durationSec * 1000;
       setIsPaused(false);
       setPauseReason('');
       setIframeLoaded(false);
@@ -483,17 +745,96 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
 
   const handleManualPauseToggle = () => {
     if (isPaused) {
-      if (useManagedWindow && !surfWindowAlive && currentSite) {
+      if (useManagedWindow && !surfWindowAlive && currentSite && executionMode === 'strict') {
         openManagedSurfWindow(visitUrl);
         return;
       }
+      siteEndsAtRef.current = Date.now() + Math.max(1, remainingSec) * 1000;
       setIsPaused(false);
       setPauseReason('');
     } else {
       setIsPaused(true);
       setPauseReason('Dijeda secara manual oleh pengguna.');
+      if (executionMode !== 'strict') {
+        setServerBackedActive(false);
+        void stopServerSurfSession(user.id);
+      }
     }
   };
+
+  // Expose deterministic browser bridge for external AI companion agents (e.g. AntiGravity)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__TRAFIK_AGENT__ = {
+      version: '1.0',
+      getState: () => ({
+        userId: user.id,
+        executionMode,
+        isPaused,
+        pauseReason,
+        currentSite: currentSite
+          ? {
+              id: currentSite.id,
+              title: currentSite.title,
+              url: currentSite.url,
+              durationSec: currentSite.durationSec,
+            }
+          : null,
+        remainingSec,
+        targetDuration,
+        sessionHitsCompleted,
+        sessionPointsEarned,
+        serverSynced: serverBackedActive,
+        serverSessionId: serverSession?.sessionId ?? null,
+      }),
+      getQueue: () =>
+        approvedSites.map((s) => ({
+          id: s.id,
+          title: s.title,
+          url: s.url,
+          durationSec: s.durationSec,
+        })),
+      setMode: (mode: SurfExecutionMode) => changeExecutionMode(mode),
+      pause: () => {
+        setIsPaused(true);
+        setPauseReason('Dijeda oleh AI Agent Companion.');
+        setServerBackedActive(false);
+        void stopServerSurfSession(user.id);
+      },
+      resume: () => {
+        siteEndsAtRef.current = Date.now() + Math.max(1, remainingSec) * 1000;
+        setIsPaused(false);
+        setPauseReason('');
+      },
+      skip: () => nextSite(),
+      syncNow: async () => (onSyncServerSession ? onSyncServerSession() : null),
+      endpoints: {
+        manifest: '/api/agent/manifest',
+        start: '/api/surf-session/start',
+        status: `/api/surf-session/status?userId=${encodeURIComponent(user.id)}`,
+        claim: '/api/surf-session/claim',
+        skip: '/api/surf-session/skip',
+        stop: '/api/surf-session/stop',
+      },
+    };
+    return () => {
+      delete window.__TRAFIK_AGENT__;
+    };
+  }, [
+    user.id,
+    executionMode,
+    isPaused,
+    pauseReason,
+    currentSite,
+    remainingSec,
+    targetDuration,
+    sessionHitsCompleted,
+    sessionPointsEarned,
+    serverBackedActive,
+    serverSession?.sessionId,
+    approvedSites,
+    onSyncServerSession,
+  ]);
 
   const handleReportSite = (reason: string) => {
     if (currentSite) {
@@ -545,8 +886,38 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      {/* RankBoostUp Persistent Surf Control Bar */}
+    <div
+      className="space-y-4"
+      data-agent-surface="trafik-autosurf"
+      data-agent-mode={executionMode}
+      data-agent-state={isPaused ? 'paused' : 'running'}
+    >
+      {/* Google AdSense & Search Compliance Notice (dismissible) */}
+      {!policyNoticeDismissed && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 text-amber-100/90 leading-relaxed">
+            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              <strong className="text-amber-200">Catatan Kepatuhan Google:</strong> Hindari memasang iklan{' '}
+              <strong>Google AdSense</strong> pada halaman target penukaran trafik (kebijakan Invalid Traffic). Gunakan halaman landing non-AdSense, showcase, atau aktifkan parameter <code className="font-mono text-amber-200">UTM</code> untuk pemisahan laporan GA4.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPolicyNoticeDismissed(true);
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('tn_google_policy_notice_ack', 'true');
+              }
+            }}
+            className="shrink-0 self-end sm:self-center px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 font-medium cursor-pointer transition-colors"
+          >
+            Mengerti
+          </button>
+        </div>
+      )}
+
+      {/* Persistent Surf Control Bar */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           {/* Left: Countdown Ring + Active Target Metadata */}
@@ -615,7 +986,7 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
             </div>
           </div>
 
-          {/* Right: Touch-Friendly RankBoostUp Surf Bar Controls (min 44px hitboxes on mobile) */}
+          {/* Right: Touch-Friendly Surf Bar Controls */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Lite 4G Toggle */}
             <button
@@ -647,6 +1018,7 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
             {/* Pause / Resume */}
             <button
               type="button"
+              data-agent-action={isPaused ? 'resume' : 'pause'}
               onClick={handleManualPauseToggle}
               className={`min-h-[44px] sm:min-h-[36px] flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                 isPaused
@@ -670,6 +1042,7 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
             {/* Skip */}
             <button
               type="button"
+              data-agent-action="skip"
               onClick={nextSite}
               className="min-h-[44px] sm:min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-800 bg-slate-950/60 hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer transition-colors"
             >
@@ -703,33 +1076,51 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
           </div>
         </div>
 
-        {/* Live Telemetry & Delivery Mode Strip */}
-        <div className="mt-4 pt-3 border-t border-slate-800/80 grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs items-center">
+        {/* Execution Continuity, AI Agent Companion & Delivery Mode Strip */}
+        <div className="mt-4 pt-3 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs items-center">
           <div className="flex items-center gap-2">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                antiCheatStatus.tabFocused ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
-              }`}
-            />
-            <span className="text-slate-400">Fokus:</span>
-            <span
-              className={`font-medium ${
-                antiCheatStatus.tabFocused ? 'text-emerald-300' : 'text-rose-400'
-              }`}
+            {executionMode === 'agent' ? (
+              <Bot className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : executionMode === 'background' ? (
+              <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            )}
+            <span className="text-slate-400 shrink-0">Sesi:</span>
+            <select
+              value={executionMode}
+              onChange={(e) => changeExecutionMode(e.target.value as SurfExecutionMode)}
+              data-agent-action="select-mode"
+              className="px-2 py-1 rounded border border-slate-800 bg-slate-950 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              title="Pilih cara sesi berjalan saat berpindah tab, menutup browser, atau ditemani agen AI"
             >
-              {surfWindowAlive && useManagedWindow
-                ? 'Jendela Selancar Aktif'
-                : antiCheatStatus.tabFocused
-                ? 'Aktif'
-                : 'Latar Belakang'}
-            </span>
+              <option value="background">Latar Belakang & Cloud (Tetap Jalan)</option>
+              <option value="agent">Agen AI / AntiGravity (Unattended)</option>
+              <option value="strict">Fokus Ketat (Tab Aktif Saja)</option>
+            </select>
           </div>
 
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="text-slate-400">Entropi:</span>
-            <span className="font-mono tabular-nums text-slate-200 font-semibold">
-              {antiCheatStatus.mouseEntropyScore}%
+            <span
+              className={`w-2 h-2 rounded-full ${
+                executionMode !== 'strict' || antiCheatStatus.tabFocused
+                  ? 'bg-emerald-400'
+                  : 'bg-rose-400'
+              }`}
+            />
+            <span className="text-slate-400">Kontinuitas:</span>
+            <span className="font-medium text-emerald-300 truncate">
+              {executionMode === 'agent'
+                ? 'Agent Bridge & Cloud Aktif'
+                : executionMode === 'background'
+                ? serverBackedActive
+                  ? 'Cloud Runner Aktif'
+                  : 'Web Worker Aktif'
+                : surfWindowAlive && useManagedWindow
+                ? 'Jendela Selancar Aktif'
+                : antiCheatStatus.tabFocused
+                ? 'Tab Aktif'
+                : 'Tab Latar Belakang'}
             </span>
           </div>
 

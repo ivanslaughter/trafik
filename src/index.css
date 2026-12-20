@@ -599,4 +599,343 @@
   }
 }
 
+/* ==========================================================================
+   Regional Targeting Animated SVG (Card 01 - Nusantara Geo & Device Routing)
+   ========================================================================== */
 
+@keyframes trafikRegHeroPinFloat {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+    filter: drop-shadow(0 6px 14px rgba(112, 210, 156, 0.24));
+  }
+  42% {
+    transform: translateY(-16px) scale(1.03);
+    filter: drop-shadow(0 16px 26px rgba(112, 210, 156, 0.62));
+  }
+  72% {
+    transform: translateY(-4px) scale(1.008);
+    filter: drop-shadow(0 8px 16px rgba(112, 210, 156, 0.34));
+  }
+}
+
+@keyframes trafikRegTargetRingPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  45% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes trafikRegTargetShockwave {
+  0% {
+    transform: scale(0.76);
+    opacity: 0;
+    stroke-width: 7;
+  }
+  18% {
+    opacity: 0.78;
+  }
+  78% {
+    transform: scale(1.48);
+    opacity: 0;
+    stroke-width: 2;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+    stroke-width: 2;
+  }
+}
+
+@keyframes trafikRegRadarHaloBreath {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.045);
+    opacity: 1;
+  }
+}
+
+@keyframes trafikRegRadarSweepRotate {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes trafikRegSecondaryPinBob {
+  0%, 100% {
+    transform: translateY(0px);
+    filter: drop-shadow(0 3px 6px rgba(112, 210, 156, 0.22));
+  }
+  38% {
+    transform: translateY(-10px);
+    filter: drop-shadow(0 10px 16px rgba(112, 210, 156, 0.6));
+  }
+  68% {
+    transform: translateY(0px);
+    filter: drop-shadow(0 3px 6px rgba(112, 210, 156, 0.28));
+  }
+}
+
+@keyframes trafikRegSecondaryPing {
+  0%, 58% {
+    transform: scale(0.35);
+    opacity: 0;
+    stroke-width: 4.5;
+  }
+  68% {
+    opacity: 0.82;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+    stroke-width: 1.5;
+  }
+}
+
+@keyframes trafikRegCircuitFlowForward {
+  0% {
+    stroke-dashoffset: 118;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -18;
+    opacity: 0;
+  }
+}
+
+@keyframes trafikRegCircuitFlowReverse {
+  0% {
+    stroke-dashoffset: -18;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.92;
+  }
+  82% {
+    opacity: 0.85;
+  }
+  100% {
+    stroke-dashoffset: 118;
+    opacity: 0;
+  }
+}
+
+@keyframes trafikRegMeshFlow {
+  0% {
+    stroke-dashoffset: 116;
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.88;
+  }
+  80% {
+    opacity: 0.82;
+  }
+  100% {
+    stroke-dashoffset: -20;
+    opacity: 0;
+  }
+}
+
+@keyframes trafikRegNodePulse {
+  0%, 100% {
+    transform: scale(1);
+    fill: #717981;
+  }
+  45% {
+    transform: scale(1.26);
+    fill: #70d29c;
+  }
+}
+
+@keyframes trafikRegCircuitDotPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(112, 210, 156, 0));
+  }
+  50% {
+    transform: scale(1.28);
+    filter: drop-shadow(0 0 10px rgba(112, 210, 156, 0.85));
+  }
+}
+
+@keyframes trafikRegDeviceGlow {
+  0%, 100% {
+    filter: drop-shadow(0 0 0 rgba(112, 210, 156, 0));
+  }
+  50% {
+    filter: drop-shadow(0 0 18px rgba(112, 210, 156, 0.24));
+  }
+}
+
+@keyframes trafikRegWidgetsFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.trafik-regional-svg-stage svg {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  height: 72%;
+  transform: translateY(-50%);
+  display: block;
+  overflow: hidden;
+}
+
+.trafik-regional-svg-stage .trafik-reg-hero-pin {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  will-change: transform, filter;
+  animation: trafikRegHeroPinFloat 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-target-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trafikRegTargetRingPulse 3.6s ease-in-out var(--ring-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-target-wave {
+  fill: none;
+  stroke: #70d29c;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  filter: drop-shadow(0 0 8px rgba(112, 210, 156, 0.65));
+  animation: trafikRegTargetShockwave 3.6s cubic-bezier(0.16, 1, 0.3, 1) var(--wave-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-radar-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trafikRegRadarHaloBreath 3.6s ease-in-out infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-radar-sweep {
+  will-change: transform;
+  filter: drop-shadow(0 0 10px rgba(112, 210, 156, 0.72));
+  animation: trafikRegRadarSweepRotate 6.8s linear infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-radar-sweep--trail {
+  opacity: 0.32;
+  filter: none;
+}
+
+.trafik-regional-svg-stage .trafik-reg-pin {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  will-change: transform, filter;
+  animation: trafikRegSecondaryPinBob var(--pin-dur, 4.2s) cubic-bezier(0.22, 1, 0.36, 1) var(--pin-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-pin-ping {
+  fill: none;
+  stroke: #70d29c;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trafikRegSecondaryPing var(--pin-dur, 4.2s) cubic-bezier(0.16, 1, 0.3, 1) var(--pin-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-circuit-pulse {
+  fill: none;
+  stroke: #70d29c;
+  stroke-width: 5.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 18 100;
+  pointer-events: none;
+  filter: drop-shadow(0 0 8px rgba(112, 210, 156, 0.85));
+  animation: trafikRegCircuitFlowForward var(--c-dur, 3.6s) cubic-bezier(0.4, 0, 0.2, 1) var(--c-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-circuit-pulse--reverse {
+  stroke: #a7f3d0;
+  animation-name: trafikRegCircuitFlowReverse;
+}
+
+.trafik-regional-svg-stage .trafik-reg-circuit-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trafikRegCircuitDotPulse var(--dot-dur, 3.8s) ease-in-out var(--dot-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-mesh-pulse {
+  fill: none;
+  stroke: rgba(112, 210, 156, 0.85);
+  stroke-width: 5.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 16 102;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(112, 210, 156, 0.72));
+  animation: trafikRegMeshFlow var(--m-dur, 4.2s) linear var(--m-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-mesh-pulse--silver {
+  stroke: rgba(209, 250, 229, 0.75);
+}
+
+.trafik-regional-svg-stage .trafik-reg-geo-node {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: trafikRegNodePulse var(--n-dur, 4.8s) ease-in-out var(--n-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-device {
+  will-change: filter;
+  animation: trafikRegDeviceGlow 5.4s ease-in-out var(--dev-delay, 0s) infinite;
+}
+
+.trafik-regional-svg-stage .trafik-reg-widgets {
+  will-change: transform;
+  animation: trafikRegWidgetsFloat 6.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trafik-regional-svg-stage .trafik-reg-hero-pin,
+  .trafik-regional-svg-stage .trafik-reg-target-ring,
+  .trafik-regional-svg-stage .trafik-reg-target-wave,
+  .trafik-regional-svg-stage .trafik-reg-radar-halo,
+  .trafik-regional-svg-stage .trafik-reg-radar-sweep,
+  .trafik-regional-svg-stage .trafik-reg-pin,
+  .trafik-regional-svg-stage .trafik-reg-pin-ping,
+  .trafik-regional-svg-stage .trafik-reg-circuit-pulse,
+  .trafik-regional-svg-stage .trafik-reg-circuit-dot,
+  .trafik-regional-svg-stage .trafik-reg-mesh-pulse,
+  .trafik-regional-svg-stage .trafik-reg-geo-node,
+  .trafik-regional-svg-stage .trafik-reg-device,
+  .trafik-regional-svg-stage .trafik-reg-widgets {
+    animation: none !important;
+  }
+
+  .trafik-regional-svg-stage .trafik-reg-target-wave,
+  .trafik-regional-svg-stage .trafik-reg-radar-sweep--trail,
+  .trafik-regional-svg-stage .trafik-reg-pin-ping,
+  .trafik-regional-svg-stage .trafik-reg-circuit-pulse,
+  .trafik-regional-svg-stage .trafik-reg-mesh-pulse {
+    opacity: 0;
+  }
+}

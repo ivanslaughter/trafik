@@ -54,6 +54,7 @@ export interface GeoStatus {
 }
 
 export type SurfDeliveryMode = 'auto' | 'iframe' | 'window';
+export type SurfExecutionMode = 'background' | 'agent' | 'strict';
 
 export interface WebsiteCampaign {
   id: string;
@@ -133,7 +134,9 @@ export interface AntiCheatLogEntry {
     | 'TIME_DRIFT_PREVENTED'
     | 'FRAME_BUST_INTERCEPTED'
     | 'CONCURRENCY_LOCKED'
-    | 'POINT_CREDITED';
+    | 'POINT_CREDITED'
+    | 'BACKGROUND_SESSION_SYNC'
+    | 'AGENT_COMPANION_ACTIVE';
   title: string;
   details: string;
   severity: AntiCheatSeverity;

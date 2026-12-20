@@ -27,6 +27,11 @@ import {
   applyBrandFavicon,
 } from './utils/logoBranding';
 import { pushGtmPageView } from './utils/gtm';
+import {
+  ServerSurfSessionSnapshot,
+  fetchServerSurfStatus,
+  claimServerSurfCredits,
+} from './utils/backgroundTimer';
 
 // Route & modal code-splitting for fast 4G mobile loading
 const LandingPage = React.lazy(() =>
@@ -156,6 +161,9 @@ export default function App() {
   const [geoStatus, setGeoStatus] = useState<GeoStatus | null>(wpAuthService.getCachedGeoStatus());
   const [surfNotice, setSurfNotice] = useState<string>('');
   const [brandLogo, setBrandLogo] = useState<BrandLogoConfig>(() => loadStoredBrandLogo());
+  const [serverSurfSession, setServerSurfSession] = useState<ServerSurfSessionSnapshot | null>(null);
+  const claimedBgVisitIdsRef = useRef<Set<string>>(new Set());
+  const isClaimingBgRef = useRef<boolean>(false);
 
   // Apply dedicated browser favicon (defaults to official ./favicon.svg, independent of header logo)
   useEffect(() => {
@@ -569,6 +577,101 @@ export default function App() {
         });
     }
   };
+
+  // Global background surf session synchronizer:
+  // Claims any visits completed by the server runner while the user switched tabs,
+  // navigated to another view, closed the browser, or ran an AI Agent (e.g. AntiGravity).
+  const userIdRef = useRef<string>(user.id);
+  userIdRef.current = user.id;
+
+  const syncBackgroundSurfSession = useCallback(async (): Promise<ServerSurfSessionSnapshot | null> => {
+    const activeUserId = userIdRef.current;
+    if (!activeUserId) return null;
+
+    const status = await fetchServerSurfStatus(activeUserId);
+    if (!status) {
+      setServerSurfSession(null);
+      return null;
+    }
+
+    setServerSurfSession(status);
+
+    if (status.pendingCredits.length > 0 && !isClaimingBgRef.current) {
+      isClaimingBgRef.current = true;
+      try {
+        const lastVisitId = status.pendingCredits[status.pendingCredits.length - 1]?.visitId;
+        const { claimed, session: updatedSession } = await claimServerSurfCredits(
+          activeUserId,
+          lastVisitId
+        );
+        if (updatedSession) {
+          setServerSurfSession(updatedSession);
+        }
+
+        const freshCredits = claimed.filter((c) => !claimedBgVisitIdsRef.current.has(c.visitId));
+        if (freshCredits.length > 0) {
+          freshCredits.forEach((c) => claimedBgVisitIdsRef.current.add(c.visitId));
+          const totalEarned = freshCredits.reduce((sum, c) => sum + c.earnedPoints, 0);
+          const totalDuration = freshCredits.reduce((sum, c) => sum + c.durationSec, 0);
+
+          lastEarnedPointsRef.current = freshCredits[freshCredits.length - 1].earnedPoints;
+          setUser((prev) => ({
+            ...prev,
+            points: Number((prev.points + totalEarned).toFixed(2)),
+            totalHitsGiven: prev.totalHitsGiven + freshCredits.length,
+            dailySurfedSeconds: prev.dailySurfedSeconds + totalDuration,
+          }));
+
+          setCommunityWebsites((prev) =>
+            prev.map((site) => {
+              const matching = freshCredits.filter((c) => c.siteId === site.id);
+              if (matching.length === 0) return site;
+              const costSum = matching.reduce((sum, c) => sum + c.pointsCost, 0);
+              const newAllocated = Math.max(0, site.allocatedPoints - costSum);
+              return {
+                ...site,
+                allocatedPoints: newAllocated,
+                hitsDeliveredToday: site.hitsDeliveredToday + matching.length,
+                totalHitsDelivered: site.totalHitsDelivered + matching.length,
+                status: newAllocated < site.pointsCostPerVisit ? 'depleted' : site.status,
+              };
+            })
+          );
+
+          freshCredits.forEach((credit) => {
+            antiCheatEngine.recordPointCredit(credit.earnedPoints, credit.siteTitle);
+          });
+        }
+        return updatedSession ?? status;
+      } finally {
+        isClaimingBgRef.current = false;
+      }
+    }
+
+    return status;
+  }, []);
+
+  useEffect(() => {
+    if (showLanding) return;
+
+    void syncBackgroundSurfSession();
+    const intervalMs = currentTab === 'autosurf' ? 4000 : 10000;
+    const poller = window.setInterval(() => {
+      void syncBackgroundSurfSession();
+    }, intervalMs);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncBackgroundSurfSession();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(poller);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [showLanding, currentTab, syncBackgroundSurfSession]);
 
   const handleAddWebsite = (
     newSiteData: Omit<
@@ -1068,6 +1171,9 @@ export default function App() {
               user={user}
               websites={communityWebsites}
               geoStatus={geoStatus}
+              serverSession={serverSurfSession}
+              onServerSessionUpdate={setServerSurfSession}
+              onSyncServerSession={syncBackgroundSurfSession}
               onAwardPoints={handleAwardPoints}
               onDeductSitePoints={handleDeductSitePoints}
               onOpenPricing={() => setPricingModalOpen(true)}

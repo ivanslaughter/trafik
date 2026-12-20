@@ -23,7 +23,7 @@ import { BrandLogoConfig } from '../utils/logoBranding';
 import { BrandMark } from './BrandMark';
 import { VwsTopLine, VwsBottomLine, VwsColumnDivider, VwsGridFrame, VwsRowDivider } from './VwsSmartLine';
 import { HeroIndonesiaAnimatedMap } from './HeroIndonesiaAnimatedMap';
-import regionalTargetingImg from '../assets/images/vel_regional_targeting_1795023164349.webp';
+import { RegionalTargetingAnimatedSvg } from './RegionalTargetingAnimatedSvg';
 import { AntiCheatAnimatedSvg } from './AntiCheatAnimatedSvg';
 import contentAuditImg from '../assets/images/vel_content_audit_1795023165678.webp';
 import trafficRotationImg from '../assets/images/vel_traffic_rotation_1795023166516.webp';
@@ -490,21 +490,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <VwsColumnDivider visibleFrom="md" overhangPx={0} />
                   <VwsTopLine bleed={false} className="md:hidden" />
                   <div className="w-full h-full overflow-hidden">
-                    {!failedImages['regional'] ? (
-                      <img
-                        src={regionalTargetingImg}
-                        alt="Ilustrasi vektor penargetan geografis laptop dan ponsel ke pin lokasi"
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        decoding="async"
-                        onError={() => markImageFailed('regional')}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center p-6">
-                        <Globe className="w-10 h-10 text-emerald-400" />
-                      </div>
-                    )}
+                    <RegionalTargetingAnimatedSvg />
                   </div>
                 </div>
               </div>

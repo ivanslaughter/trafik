@@ -1,4 +1,4 @@
-import { AntiCheatLogEntry, AntiCheatStatus } from '../types';
+import { AntiCheatLogEntry, AntiCheatStatus, SurfExecutionMode } from '../types';
 import { APP_NAME } from '../config/appConfig';
 
 export interface HeartbeatPayload {
@@ -38,6 +38,7 @@ class AntiCheatEngine {
   private isPaused: boolean = false;
   private lowEntropyAlertSent: boolean = false;
   private externalSurfWindowActive: boolean = false;
+  private executionMode: SurfExecutionMode = 'background';
 
   constructor() {
     this.currentSessionId = 'sess_' + Math.random().toString(36).substring(2, 9);
@@ -73,7 +74,12 @@ class AntiCheatEngine {
     this.isSurfingActive = true;
     this.isPaused = false;
     this.lowEntropyAlertSent = false;
-    this.status.tabFocused = typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+    this.status.tabFocused =
+      this.executionMode !== 'strict'
+        ? true
+        : typeof document !== 'undefined'
+        ? document.visibilityState === 'visible'
+        : true;
     this.status.mouseEntropyScore = 85;
     this.status.consecutiveLowEntropySeconds = 0;
     this.status.concurrencyLockActive = false;
@@ -101,9 +107,43 @@ class AntiCheatEngine {
     }
   }
 
+  public setExecutionMode(mode: SurfExecutionMode) {
+    const prev = this.executionMode;
+    this.executionMode = mode;
+    if (mode === 'background' || mode === 'agent') {
+      this.status.tabFocused = true;
+      this.status.suspicionLevel = 'clean';
+      this.status.consecutiveLowEntropySeconds = 0;
+      this.lowEntropyAlertSent = false;
+      this.status.mouseEntropyScore = Math.max(this.status.mouseEntropyScore, 85);
+
+      if (prev !== mode && this.isSurfingActive) {
+        this.emitLog({
+          type: mode === 'agent' ? 'AGENT_COMPANION_ACTIVE' : 'BACKGROUND_SESSION_SYNC',
+          title:
+            mode === 'agent'
+              ? 'Mode Agen AI / AntiGravity Aktif'
+              : 'Mode Latar Belakang & Cloud Worker Aktif',
+          details:
+            mode === 'agent'
+              ? 'Sesi terhubung dengan jembatan AI Companion (AntiGravity). Pemeriksaan fokus tab & entropi mouse dinonaktifkan agar agen dapat bekerja tanpa henti.'
+              : 'Sesi selancar tetap berjalan di latar belakang via Web Worker & Server Runner meskipun Anda berpindah tab atau menutup browser.',
+          severity: 'info',
+          metricValue: mode === 'agent' ? 'Agent Bridge ON' : 'Cloud Runner ON',
+        });
+      }
+    } else if (typeof document !== 'undefined') {
+      this.status.tabFocused = document.visibilityState === 'visible';
+    }
+  }
+
+  public getExecutionMode(): SurfExecutionMode {
+    return this.executionMode;
+  }
+
   public setExternalSurfWindowActive(active: boolean) {
     this.externalSurfWindowActive = active;
-    if (active) {
+    if (active || this.executionMode !== 'strict') {
       this.status.tabFocused = true;
       this.status.suspicionLevel = 'clean';
       this.status.consecutiveLowEntropySeconds = 0;
@@ -140,11 +180,23 @@ class AntiCheatEngine {
   private handleVisibilityChange = () => {
     if (!this.isSurfingActive) return;
 
-    // When a RankBoostUp-style managed external surf window is open and alive,
-    // switching focus to view that external site is expected and must not pause the session.
-    if (this.externalSurfWindowActive) {
+    // In Background / Cloud or AI Agent Companion modes (or managed external window),
+    // switching tabs, minimizing, or leaving the browser is intentional and must never pause surfing.
+    if (this.externalSurfWindowActive || this.executionMode !== 'strict') {
       this.status.tabFocused = true;
       this.status.suspicionLevel = 'clean';
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.emitLog({
+          type: 'BACKGROUND_SESSION_SYNC',
+          title: 'Berjalan di Latar Belakang (Cloud Continuity)',
+          details:
+            this.executionMode === 'agent'
+              ? 'Tab berpindah ke latar belakang. Sesi tetap dilanjutkan oleh AI Agent Companion & Server Runner.'
+              : 'Tab berpindah ke latar belakang. Web Worker & Server Runner menjaga hitung mundur tetap berjalan tanpa jeda.',
+          severity: 'info',
+          metricValue: this.executionMode === 'agent' ? 'Agent Mode' : 'Background Worker',
+        });
+      }
       return;
     }
 
@@ -242,10 +294,10 @@ class AntiCheatEngine {
       return;
     }
 
-    // While user is browsing inside the managed RankBoostUp external window,
-    // mouse movements happen inside that external window rather than this control tab.
-    if (this.externalSurfWindowActive) {
-      this.status.mouseEntropyScore = Math.max(70, this.status.mouseEntropyScore);
+    // While running in Background / AI Agent mode or inside an external surf window,
+    // unattended execution without cursor input is expected and valid.
+    if (this.externalSurfWindowActive || this.executionMode !== 'strict') {
+      this.status.mouseEntropyScore = Math.max(82, this.status.mouseEntropyScore);
       this.status.consecutiveLowEntropySeconds = 0;
       return;
     }
@@ -369,7 +421,8 @@ class AntiCheatEngine {
       signature,
     };
 
-    const valid = !isSpeedTampered && this.status.tabFocused && !this.status.concurrencyLockActive;
+    const focusValid = this.executionMode !== 'strict' || this.status.tabFocused;
+    const valid = !isSpeedTampered && focusValid && !this.status.concurrencyLockActive;
     this.status.heartbeatSync = valid;
     this.status.lastHeartbeatTime = now;
 
