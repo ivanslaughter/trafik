@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Trafik Companion — Background Surf & AdSense Shield",
+  "short_name": "Trafik Companion",
+  "version": "1.0.0",
+  "description": "Menjalankan sesi selancar Trafik Indonesia secara otomatis di tab latar belakang (tercatat GA4 asli) dengan AdSense Shield per-tab.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "companion@trafik.velocity.web.id",
+      "strict_min_version": "121.0"
+    }
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "Trafik Companion",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.run.app/*",
+        "https://trafik.velocity.web.id/*",
+        "https://*.velocity.web.id/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

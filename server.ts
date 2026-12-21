@@ -1,9 +1,75 @@
 import express from 'express';
 import dns from 'node:dns/promises';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
+
+/** Minimal standard PKZIP archive builder (Deflate + CRC32) for dynamic extension downloads */
+function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replace(/^\/+/, ''), 'utf8');
+    const crc = (zlib.crc32(entry.data) >>> 0);
+    const compressed = zlib.deflateRawSync(entry.data, { level: 6 });
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0); // Local file header signature
+    localHeader.writeUInt16LE(20, 4); // Version needed (2.0)
+    localHeader.writeUInt16LE(0, 6); // Flags
+    localHeader.writeUInt16LE(8, 8); // Compression method: Deflate
+    localHeader.writeUInt16LE(0, 10); // Mod time
+    localHeader.writeUInt16LE(0, 12); // Mod date
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(entry.data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28); // Extra length
+
+    const localRecord = Buffer.concat([localHeader, nameBuf, compressed]);
+    localParts.push(localRecord);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
+    centralHeader.writeUInt16LE(20, 4); // Version made by
+    centralHeader.writeUInt16LE(20, 6); // Version needed
+    centralHeader.writeUInt16LE(0, 8); // Flags
+    centralHeader.writeUInt16LE(8, 10); // Deflate
+    centralHeader.writeUInt16LE(0, 12); // Mod time
+    centralHeader.writeUInt16LE(0, 14); // Mod date
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(entry.data.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30); // Extra length
+    centralHeader.writeUInt16LE(0, 32); // Comment length
+    centralHeader.writeUInt16LE(0, 34); // Disk start
+    centralHeader.writeUInt16LE(0, 36); // Internal attrs
+    centralHeader.writeUInt32LE(0, 38); // External attrs
+    centralHeader.writeUInt32LE(offset, 42); // Offset of local header
+
+    centralParts.push(Buffer.concat([centralHeader, nameBuf]));
+    offset += localRecord.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // End of central directory signature
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -411,6 +477,27 @@ async function startServer() {
     };
   }
 
+  // Allow Chrome & Firefox WebExtensions (chrome-extension://, moz-extension://) to call surf endpoints
+  app.use(['/api/surf-session', '/api/agent'], (req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin.startsWith('chrome-extension://') ||
+        origin.startsWith('moz-extension://') ||
+        origin.startsWith('http://localhost') ||
+        origin.startsWith('https://'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.post('/api/surf-session/start', async (req, res) => {
     const userId = typeof req.body?.userId === 'string' && req.body.userId.trim()
       ? req.body.userId.trim().slice(0, 64)
@@ -588,6 +675,138 @@ async function startServer() {
     res.status(200).json({ ok: true, stopped: true, session: serializeSession(session) });
   });
 
+  // Extension queue fetch endpoint (returns user's active approved queue)
+  app.get('/api/surf-session/queue', (req, res) => {
+    const userId =
+      typeof req.query.userId === 'string' && req.query.userId.trim()
+        ? req.query.userId.trim().slice(0, 64)
+        : 'default_user';
+
+    const session = surfSessions.get(userId);
+    res.status(200).json({
+      ok: true,
+      userId,
+      surfRatio: session?.surfRatio ?? 0.7,
+      sites: session?.sites ?? [],
+      serverTime: Date.now(),
+    });
+  });
+
+  // Extension real-browser visit completion credit endpoint
+  app.post('/api/surf-session/extension-complete', (req, res) => {
+    const userId =
+      typeof req.body?.userId === 'string' && req.body.userId.trim()
+        ? req.body.userId.trim().slice(0, 64)
+        : 'default_user';
+    const siteId = typeof req.body?.siteId === 'string' ? req.body.siteId.slice(0, 64) : '';
+    const siteTitle =
+      typeof req.body?.siteTitle === 'string' ? req.body.siteTitle.slice(0, 140) : 'Website';
+    const siteUrl = typeof req.body?.siteUrl === 'string' ? req.body.siteUrl.slice(0, 500) : '';
+    const durationSec = Math.max(5, Math.min(180, Number(req.body?.durationSec) || 30));
+    const pointsCost = Math.max(0.1, Math.min(50, Number(req.body?.pointsCostPerVisit) || 1));
+    const rawRatio = Number(req.body?.surfRatio);
+    const surfRatio = Number.isFinite(rawRatio) && rawRatio > 0 && rawRatio <= 2 ? rawRatio : 0.7;
+
+    if (!siteId || !/^https?:\/\//i.test(siteUrl)) {
+      res.status(400).json({ ok: false, message: 'Data kunjungan ekstensi tidak valid.' });
+      return;
+    }
+
+    const now = Date.now();
+    let session = surfSessions.get(userId);
+    if (!session) {
+      session = {
+        sessionId: `ext_${Math.random().toString(36).slice(2, 10)}`,
+        userId,
+        mode: 'background',
+        agentLabel: 'Browser Extension',
+        surfRatio,
+        isRunning: false,
+        sites: [],
+        currentIdx: 0,
+        siteStartedAt: now,
+        siteEndsAt: now,
+        createdAt: now,
+        lastUpdatedAt: now,
+        totalHitsCompleted: 0,
+        totalPointsEarned: 0,
+        pendingCredits: [],
+        recentVisits: [],
+      };
+      surfSessions.set(userId, session);
+    }
+
+    const earned = Number((pointsCost * surfRatio).toFixed(2));
+    visitCounter += 1;
+    const credit: ServerSurfCredit = {
+      visitId: `extv_${now}_${visitCounter}`,
+      siteId,
+      siteTitle,
+      siteUrl,
+      earnedPoints: earned,
+      pointsCost,
+      durationSec,
+      httpStatus: 200,
+      latencyMs: 1,
+      completedAt: now,
+      mode: 'background',
+    };
+
+    session.totalHitsCompleted += 1;
+    session.totalPointsEarned = Number((session.totalPointsEarned + earned).toFixed(2));
+    session.pendingCredits.push(credit);
+    if (session.pendingCredits.length > 200) session.pendingCredits.shift();
+    session.recentVisits.unshift(credit);
+    if (session.recentVisits.length > 30) session.recentVisits.pop();
+    session.lastUpdatedAt = now;
+
+    res.status(200).json({
+      ok: true,
+      credited: credit,
+      totalHitsCompleted: session.totalHitsCompleted,
+      totalPointsEarned: session.totalPointsEarned,
+    });
+  });
+
+  // Dynamic ZIP download for Chrome/Edge/Brave (MV3) and Firefox (MV3) Companion Extension
+  app.get('/api/extension/download', (req, res) => {
+    const browserTarget = req.query.browser === 'firefox' ? 'firefox' : 'chrome';
+    const extDir = path.resolve(__dirname, 'extension');
+
+    const manifestSource =
+      browserTarget === 'firefox' ? 'manifest.firefox.json' : 'manifest.json';
+
+    const fileMap: Array<{ src: string; dest: string }> = [
+      { src: manifestSource, dest: 'manifest.json' },
+      { src: 'background.js', dest: 'background.js' },
+      { src: 'content-bridge.js', dest: 'content-bridge.js' },
+      { src: 'popup.html', dest: 'popup.html' },
+      { src: 'popup.css', dest: 'popup.css' },
+      { src: 'popup.js', dest: 'popup.js' },
+      { src: 'README.txt', dest: 'README.txt' },
+      { src: 'icons/icon-16.png', dest: 'icons/icon-16.png' },
+      { src: 'icons/icon-48.png', dest: 'icons/icon-48.png' },
+      { src: 'icons/icon-128.png', dest: 'icons/icon-128.png' },
+    ];
+
+    try {
+      const entries = fileMap.map((item) => ({
+        name: `trafik-companion-${browserTarget}/${item.dest}`,
+        data: fs.readFileSync(path.join(extDir, item.src)),
+      }));
+      const zipBuffer = buildZipBuffer(entries);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="trafik-companion-${browserTarget}.zip"`
+      );
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.status(200).send(zipBuffer);
+    } catch {
+      res.status(500).json({ ok: false, message: 'Gagal mengemas file ekstensi.' });
+    }
+  });
+
   // Machine-readable companion manifest for external AI agents (e.g., AntiGravity)
   app.get('/api/agent/manifest', (_req, res) => {
     res.status(200).json({
@@ -597,10 +816,14 @@ async function startServer() {
       endpoints: {
         startSession: { method: 'POST', path: '/api/surf-session/start' },
         sessionStatus: { method: 'GET', path: '/api/surf-session/status?userId=<id>' },
+        queue: { method: 'GET', path: '/api/surf-session/queue?userId=<id>' },
+        extensionComplete: { method: 'POST', path: '/api/surf-session/extension-complete' },
         claimCredits: { method: 'POST', path: '/api/surf-session/claim' },
         skipSite: { method: 'POST', path: '/api/surf-session/skip' },
         stopSession: { method: 'POST', path: '/api/surf-session/stop' },
         verifyUrlHead: { method: 'POST', path: '/api/websites/head-check' },
+        extensionDownloadChrome: { method: 'GET', path: '/api/extension/download?browser=chrome' },
+        extensionDownloadFirefox: { method: 'GET', path: '/api/extension/download?browser=firefox' },
       },
       browserBridge: 'window.__TRAFIK_AGENT__',
       activeBackgroundSessions: Array.from(surfSessions.values()).filter((s) => s.isRunning).length,

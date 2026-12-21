@@ -22,6 +22,7 @@ import {
   Bot,
   Cloud,
   Info,
+  Puzzle,
 } from 'lucide-react';
 import {
   WebsiteCampaign,
@@ -34,6 +35,10 @@ import {
 } from '../types';
 import { antiCheatEngine } from '../services/antiCheatEngine';
 import { HumanVerificationModal } from './HumanVerificationModal';
+import {
+  ExtensionCompanionModal,
+  ExtensionLiveStatus,
+} from './ExtensionCompanionModal';
 import { PAYMENTS_ENABLED } from '../config/appConfig';
 import {
   ServerSurfSessionSnapshot,
@@ -221,6 +226,8 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
   const [localPointsEarned, setLocalPointsEarned] = useState<number>(0);
   const [localHitsCompleted, setLocalHitsCompleted] = useState<number>(0);
   const [serverBackedActive, setServerBackedActive] = useState<boolean>(false);
+  const [extensionModalOpen, setExtensionModalOpen] = useState<boolean>(false);
+  const [extensionStatus, setExtensionStatus] = useState<ExtensionLiveStatus | null>(null);
 
   // RankBoostUp Managed Single Surf Window + Iframe Hybrid State
   const [forcedWindowSiteIds, setForcedWindowSiteIds] = useState<Record<string, boolean>>({});
@@ -836,6 +843,37 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
     onSyncServerSession,
   ]);
 
+  // Listen for Trafik Chrome/Firefox Companion Extension bridge messages
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (data && data.source === 'trafik-companion-extension' && data.type === 'EXTENSION_STATUS') {
+        setExtensionStatus({
+          connected: Boolean(data.connected),
+          version: String(data.version || '1.0.0'),
+          browser: String(data.browser || 'Browser'),
+          isRunning: Boolean(data.isRunning),
+          adShieldEnabled: Boolean(data.adShieldEnabled),
+          sessionHits: Number(data.sessionHits || 0),
+          sessionPoints: Number(data.sessionPoints || 0),
+        });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    window.postMessage(
+      { source: 'trafik-webapp', type: 'PING_EXTENSION' },
+      window.location.origin
+    );
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const postToExtension = (type: 'START_EXTENSION_SURF' | 'STOP_EXTENSION_SURF' | 'SYNC_PAIRING') => {
+    if (typeof window === 'undefined') return;
+    window.postMessage({ source: 'trafik-webapp', type }, window.location.origin);
+  };
+
   const handleReportSite = (reason: string) => {
     if (currentSite) {
       onReportWebsite?.(currentSite.id, reason);
@@ -988,6 +1026,27 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
 
           {/* Right: Touch-Friendly Surf Bar Controls */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Chrome / Firefox Companion Extension Button */}
+            <button
+              type="button"
+              onClick={() => setExtensionModalOpen(true)}
+              className={`min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                extensionStatus?.connected
+                  ? 'border-emerald-500/60 bg-emerald-950/60 text-emerald-300'
+                  : 'border-slate-700 bg-slate-950/70 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300'
+              }`}
+              title="Unduh atau kelola Ekstensi Trafik Companion untuk Chrome, Edge, Brave & Firefox"
+            >
+              <Puzzle className="w-3.5 h-3.5 text-emerald-400" />
+              <span>
+                {extensionStatus?.connected
+                  ? extensionStatus.isRunning
+                    ? `Ekstensi (${extensionStatus.browser}): ON`
+                    : `Ekstensi (${extensionStatus.browser})`
+                  : 'Ekstensi Browser'}
+              </span>
+            </button>
+
             {/* Lite 4G Toggle */}
             <button
               type="button"
@@ -1463,6 +1522,17 @@ export const AutosurfViewer: React.FC<AutosurfViewerProps> = ({
         isOpen={showChallenge}
         onVerify={handleChallengeResult}
         reason={challengeReason}
+      />
+
+      {/* Chrome & Firefox Companion Extension Modal */}
+      <ExtensionCompanionModal
+        isOpen={extensionModalOpen}
+        onClose={() => setExtensionModalOpen(false)}
+        userId={user.id}
+        extensionStatus={extensionStatus}
+        onTriggerExtensionStart={() => postToExtension('START_EXTENSION_SURF')}
+        onTriggerExtensionStop={() => postToExtension('STOP_EXTENSION_SURF')}
+        onResyncExtension={() => postToExtension('SYNC_PAIRING')}
       />
 
       {/* Report Modal */}
