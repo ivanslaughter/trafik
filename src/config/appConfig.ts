@@ -38,7 +38,7 @@ export const APP_CONFIG: AppConfig = {
   year: new Date().getFullYear(),
   legalEntity: 'Trafik Nusantara Digital',
   supportEmail: 'bantuan@trafik.id',
-  url: 'https://trafiknusantara.id',
+  url: (import.meta.env.VITE_APP_URL || 'https://trafik.velocity.web.id').replace(/\/$/, ''),
   paymentsEnabled: import.meta.env.VITE_PAYMENTS_ENABLED === 'true',
 };
 

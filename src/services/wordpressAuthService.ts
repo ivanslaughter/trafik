@@ -1,4 +1,4 @@
-import { UserProfile, WebsiteCampaign, AntiCheatLogEntry, WebsiteProbeResult, GeoStatus } from '../types';
+import { UserProfile, WebsiteCampaign, AntiCheatLogEntry, WebsiteProbeResult, GeoStatus, ReferralSummaryResponse } from '../types';
 import { BrandLogoConfig } from '../utils/logoBranding';
 
 export type WordPressAuthMode = 'bridge' | 'simulated';
@@ -303,7 +303,8 @@ class WordPressAuthService {
     name: string,
     email: string,
     password: string,
-    city = 'Indonesia'
+    city = 'Indonesia',
+    referralCode = ''
   ): Promise<{ success: boolean; user?: UserProfile; geoStatus?: GeoStatus; geoBlocked?: boolean; message: string }> {
     if (this.config.authMode === 'simulated') {
       return {
@@ -316,7 +317,13 @@ class WordPressAuthService {
       '/auth/register',
       {
         method: 'POST',
-        body: JSON.stringify({ name, email, password, city }),
+        body: JSON.stringify({
+          name,
+          email,
+          password,
+          city,
+          referralCode: referralCode.trim().toUpperCase(),
+        }),
       },
       false
     );
@@ -436,12 +443,19 @@ class WordPressAuthService {
     earnedPoints: number;
     cost: number;
     durationSec?: number;
-  }): Promise<{ user?: UserProfile; campaign?: WebsiteCampaign | null; geoBlocked?: boolean; error?: string } | null> {
+  }): Promise<{
+    user?: UserProfile;
+    campaign?: WebsiteCampaign | null;
+    referralCommissionPaid?: number;
+    geoBlocked?: boolean;
+    error?: string;
+  } | null> {
     if (!this.isLiveBridgeActive()) return null;
     const res = await this.request<{
       success: boolean;
       user: UserProfile;
       campaign: WebsiteCampaign | null;
+      referralCommissionPaid?: number;
     }>('/surf/complete', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -452,7 +466,19 @@ class WordPressAuthService {
         error: res.error,
       };
     }
-    return res.data ? { user: res.data.user, campaign: res.data.campaign } : null;
+    return res.data
+      ? {
+          user: res.data.user,
+          campaign: res.data.campaign,
+          referralCommissionPaid: res.data.referralCommissionPaid ?? 0,
+        }
+      : null;
+  }
+
+  public async fetchReferrals(): Promise<ReferralSummaryResponse | null> {
+    if (!this.isLiveBridgeActive()) return null;
+    const res = await this.request<ReferralSummaryResponse>('/referrals', { method: 'GET' });
+    return res.ok && res.data ? res.data : null;
   }
 
   public async fetchWebsites(): Promise<{

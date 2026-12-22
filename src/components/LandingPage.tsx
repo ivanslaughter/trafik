@@ -15,10 +15,16 @@ import {
   ChevronDown,
   BookOpen,
   MapPin,
+  Gift,
 } from 'lucide-react';
 import { APP_NAME, APP_CONFIG, PAYMENTS_ENABLED } from '../config/appConfig';
 import { UserProfile, GeoStatus } from '../types';
 import { wpAuthService } from '../services/wordpressAuthService';
+import {
+  clearPendingReferralCode,
+  getPendingReferralCode,
+  sanitizeReferralCode,
+} from '../utils/referral';
 import { BrandLogoConfig } from '../utils/logoBranding';
 import { BrandMark } from './BrandMark';
 import { VwsTopLine, VwsBottomLine, VwsColumnDivider, VwsGridFrame, VwsRowDivider } from './VwsSmartLine';
@@ -33,8 +39,9 @@ interface LandingPageProps {
   brandLogo?: BrandLogoConfig;
   isLiveConnected: boolean;
   initialScrollToAuth?: boolean;
+  initialReferralCode?: string;
   onEnterWorkspace: (targetTab?: string) => void;
-  onAuthenticatedUser: (user: UserProfile) => void;
+  onAuthenticatedUser: (user: UserProfile, meta?: { isNewRegistration?: boolean; referralCode?: string }) => void;
 }
 
 const REGION_HIGHLIGHTS = [
@@ -108,6 +115,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   brandLogo,
   isLiveConnected,
   initialScrollToAuth = false,
+  initialReferralCode = '',
   onEnterWorkspace,
   onAuthenticatedUser,
 }) => {
@@ -121,10 +129,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [city, setCity] = useState('Jakarta');
+  const [referralCode, setReferralCode] = useState<string>(() =>
+    sanitizeReferralCode(initialReferralCode || getPendingReferralCode())
+  );
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [geoStatus, setGeoStatus] = useState<GeoStatus | null>(wpAuthService.getCachedGeoStatus());
+
+  useEffect(() => {
+    const clean = sanitizeReferralCode(initialReferralCode);
+    if (clean) {
+      setReferralCode(clean);
+      setEntryMode('register');
+    }
+  }, [initialReferralCode]);
 
   useEffect(() => {
     if (wpAuthService.getConfig().authMode === 'bridge') {
@@ -174,11 +193,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
     setIsSubmitting(true);
     const wpConfig = wpAuthService.getConfig();
+    const cleanRefCode = entryMode === 'register' ? sanitizeReferralCode(referralCode) : '';
 
     if (wpConfig.authMode === 'bridge') {
       const res =
         entryMode === 'register'
-          ? await wpAuthService.registerWithWordPress(fullName.trim(), cleanEmail, password, city)
+          ? await wpAuthService.registerWithWordPress(
+              fullName.trim(),
+              cleanEmail,
+              password,
+              city,
+              cleanRefCode
+            )
           : await wpAuthService.loginWithWordPress(cleanEmail, password);
 
       setIsSubmitting(false);
@@ -194,6 +220,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         return;
       }
 
+      if (entryMode === 'register') {
+        clearPendingReferralCode();
+      }
+
       setFormSuccess(
         entryMode === 'register'
           ? 'Pendaftaran berhasil! Mengarahkan Anda ke dasbor member...'
@@ -201,30 +231,72 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           ? 'Login Administrator berhasil (Geo-Bypass aktif). Mengarahkan ke dasbor...'
           : 'Login berhasil! Mengarahkan Anda ke dasbor member...'
       );
-      onAuthenticatedUser(res.user);
+      onAuthenticatedUser(res.user, {
+        isNewRegistration: entryMode === 'register',
+        referralCode: cleanRefCode,
+      });
       setTimeout(() => onEnterWorkspace('dashboard'), 550);
       return;
     }
 
-    // Standard account onboarding
-    const localUser: UserProfile = {
-      ...currentUser,
-      id: entryMode === 'register' ? 'usr_' + Math.random().toString(36).substring(2, 8) : currentUser.id,
-      name: entryMode === 'register' ? fullName.trim() : currentUser.name,
-      email: cleanEmail,
-      city: city.trim() || 'Indonesia',
-      points: entryMode === 'register' ? 1500 : currentUser.points,
-      joinedDate: new Date().toISOString().split('T')[0],
-      lastActive: 'Aktif sekarang',
-    };
+    // Standard account onboarding (local/preview mode)
+    const cleanPrefix =
+      fullName
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 4) || 'TRK';
+    const generatedRefCode = `${cleanPrefix}-${Math.floor(100 + Math.random() * 900)}`;
+
+    const localUser: UserProfile =
+      entryMode === 'register'
+        ? {
+            ...currentUser,
+            id: 'usr_' + Math.random().toString(36).substring(2, 8),
+            name: fullName.trim(),
+            email: cleanEmail,
+            role: 'user',
+            status: 'active',
+            city: city.trim() || 'Indonesia',
+            points: 1500,
+            membership: 'gratis',
+            surfRatio: 0.7,
+            totalHitsGiven: 0,
+            totalHitsReceived: 0,
+            dailySurfedSeconds: 0,
+            streakDays: 1,
+            referralCode: generatedRefCode,
+            referredCount: 0,
+            referralPointsEarned: 0,
+            referredByCode: cleanRefCode || undefined,
+            referralCommissionGenerated: 0,
+            websiteSlots: 3,
+            joinedDate: new Date().toISOString().split('T')[0],
+            lastActive: 'Aktif sekarang',
+          }
+        : {
+            ...currentUser,
+            email: cleanEmail,
+            city: city.trim() || currentUser.city || 'Indonesia',
+            lastActive: 'Aktif sekarang',
+          };
+
+    if (entryMode === 'register') {
+      clearPendingReferralCode();
+    }
 
     setIsSubmitting(false);
     setFormSuccess(
       entryMode === 'register'
-        ? 'Akun berhasil dibuat dengan bonus 1.500 poin awal. Mengarahkan ke dasbor...'
+        ? cleanRefCode
+          ? `Akun berhasil dibuat dengan bonus 1.500 poin awal & terhubung ke referral ${cleanRefCode}.`
+          : 'Akun berhasil dibuat dengan bonus 1.500 poin awal. Mengarahkan ke dasbor...'
         : 'Berhasil login ke akun Anda. Mengarahkan ke dasbor...'
     );
-    onAuthenticatedUser(localUser);
+    onAuthenticatedUser(localUser, {
+      isNewRegistration: entryMode === 'register',
+      referralCode: cleanRefCode,
+    });
     setTimeout(() => onEnterWorkspace('dashboard'), 550);
   };
 
@@ -1127,6 +1199,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 )}
 
+                {entryMode === 'register' && referralCode && (
+                  <div className="mb-4 p-3 rounded-lg border border-emerald-500/35 bg-emerald-950/30 text-emerald-200 text-xs flex items-center gap-2.5">
+                    <Gift className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>
+                      Kode undangan referral <strong className="font-mono text-emerald-300">{referralCode}</strong> aktif dan akan otomatis terhubung saat Anda mendaftar.
+                    </span>
+                  </div>
+                )}
+
                 <form onSubmit={handleQuickSubmit} className="space-y-4">
                   {entryMode === 'register' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1186,6 +1267,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       />
                     </div>
                   </div>
+
+                  {entryMode === 'register' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                        Kode Referral <span className="text-slate-500 font-normal">(Opsional — terisi otomatis dari link undangan)</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={referralCode}
+                        onChange={(e) => setReferralCode(sanitizeReferralCode(e.target.value))}
+                        placeholder="Contoh: IVAN-424"
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-slate-800 bg-slate-950 text-sm text-slate-100 font-mono uppercase focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
                     <button

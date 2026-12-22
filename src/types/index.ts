@@ -114,9 +114,34 @@ export interface UserProfile {
   referralCode: string;
   referredCount: number;
   referralPointsEarned: number;
+  referredByCode?: string;
+  referredByUserId?: string;
+  referralCommissionGenerated?: number;
   websiteSlots: number;
   joinedDate: string;
   lastActive: string;
+}
+
+export interface ReferralMemberRecord {
+  id: string;
+  name: string;
+  city: string;
+  joinedDate: string;
+  commissionEarned: number;
+  totalHitsGiven: number;
+  isActiveToday: boolean;
+  statusLabel: string;
+  lastActive: string;
+}
+
+export interface ReferralSummaryResponse {
+  referralCode: string;
+  commissionRate: number;
+  referredCount: number;
+  activeTodayCount: number;
+  referralPointsEarned: number;
+  referredByCode?: string;
+  referrals: ReferralMemberRecord[];
 }
 
 export type AntiCheatSeverity = 'info' | 'warning' | 'critical';

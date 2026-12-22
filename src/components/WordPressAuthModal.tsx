@@ -20,6 +20,11 @@ import {
   BridgeHealthResponse,
 } from '../services/wordpressAuthService';
 import { APP_CONFIG } from '../config/appConfig';
+import {
+  clearPendingReferralCode,
+  getPendingReferralCode,
+  sanitizeReferralCode,
+} from '../utils/referral';
 
 interface WordPressAuthModalProps {
   isOpen: boolean;
@@ -45,6 +50,7 @@ export const WordPressAuthModal: React.FC<WordPressAuthModalProps> = ({
   const [city, setCity] = useState<string>('Jakarta');
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [referralCode, setReferralCode] = useState<string>(() => getPendingReferralCode());
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [loginFeedback, setLoginFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
@@ -63,10 +69,18 @@ export const WordPressAuthModal: React.FC<WordPressAuthModalProps> = ({
     setLoginFeedback(null);
 
     if (authAction === 'register') {
-      const result = await wpAuthService.registerWithWordPress(name, username, password, city);
+      const cleanRef = sanitizeReferralCode(referralCode);
+      const result = await wpAuthService.registerWithWordPress(
+        name,
+        username,
+        password,
+        city,
+        cleanRef
+      );
       setIsLoading(false);
       setLoginFeedback({ success: result.success, message: result.message });
       if (result.success && result.user) {
+        clearPendingReferralCode();
         onWordPressLoginSuccess(result.user);
         setTimeout(() => {
           onClose();
@@ -329,6 +343,21 @@ export const WordPressAuthModal: React.FC<WordPressAuthModalProps> = ({
                 />
               </div>
 
+              {authAction === 'register' && config.authMode === 'bridge' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                    Kode Referral <span className="text-slate-500 font-normal">(Opsional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={referralCode}
+                    onChange={(e) => setReferralCode(sanitizeReferralCode(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-800 bg-slate-950 text-xs text-slate-100 font-mono uppercase focus:outline-none focus:border-blue-500"
+                    placeholder="Contoh: IVAN-424"
+                  />
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={isLoading}
@@ -363,7 +392,7 @@ export const WordPressAuthModal: React.FC<WordPressAuthModalProps> = ({
                 <div>
                   <h4 className="font-bold text-emerald-300 flex items-center gap-1.5">
                     <Server className="w-4 h-4" />
-                    <span>Plugin WordPress: Trafik WP Bridge v1.0.0</span>
+                    <span>Plugin WordPress: Trafik WP Bridge v1.6.0</span>
                   </h4>
                   <p className="text-slate-400 mt-1">
                     Plugin mandiri (tanpa plugin JWT tambahan). Otomatis membuat tabel MySQL <code className="text-slate-200">wp_trafik_campaigns</code>, <code className="text-slate-200">wp_trafik_anticheat_logs</code>, dan menyimpan poin di <code className="text-slate-200">wp_usermeta</code>.

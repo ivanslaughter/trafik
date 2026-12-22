@@ -32,6 +32,11 @@ import {
   fetchServerSurfStatus,
   claimServerSurfCredits,
 } from './utils/backgroundTimer';
+import {
+  captureReferralFromCurrentUrl,
+  calculateReferralCommission,
+  sanitizeReferralCode,
+} from './utils/referral';
 
 // Route & modal code-splitting for fast 4G mobile loading
 const LandingPage = React.lazy(() =>
@@ -89,9 +94,14 @@ function RouteLoadingSkeleton() {
 }
 
 export default function App() {
+  // Capture ?ref=CODE or /ref/CODE on initial visit (persisted in localStorage for 30 days)
+  const initialReferralCapture = useRef(captureReferralFromCurrentUrl());
+  const [capturedReferralCode] = useState<string>(() => initialReferralCapture.current.code);
+
   // Public Landing Page vs Workspace State
   const [showLanding, setShowLanding] = useState<boolean>(() => {
     if (wpAuthService.isLiveBridgeActive()) return false;
+    if (initialReferralCapture.current.capturedNow) return true;
     return sessionStorage.getItem('tn_entered_workspace') !== 'true';
   });
 
@@ -157,7 +167,9 @@ export default function App() {
   const [brandLogoModalOpen, setBrandLogoModalOpen] = useState<boolean>(false);
   const [manualChallengeOpen, setManualChallengeOpen] = useState<boolean>(false);
   const [wpAuthModalOpen, setWpAuthModalOpen] = useState<boolean>(false);
-  const [landingScrollToAuth, setLandingScrollToAuth] = useState<boolean>(false);
+  const [landingScrollToAuth, setLandingScrollToAuth] = useState<boolean>(
+    () => !wpAuthService.isLiveBridgeActive() && initialReferralCapture.current.capturedNow
+  );
   const [geoStatus, setGeoStatus] = useState<GeoStatus | null>(wpAuthService.getCachedGeoStatus());
   const [surfNotice, setSurfNotice] = useState<string>('');
   const [brandLogo, setBrandLogo] = useState<BrandLogoConfig>(() => loadStoredBrandLogo());
@@ -519,15 +531,69 @@ export default function App() {
     setAntiCheatToasts((prev) => prev.filter((t) => t.log.id !== log.id));
   };
 
+  const currentUserRef = useRef<UserProfile>(user);
+  currentUserRef.current = user;
+
+  // Local-mode 15% lifetime affiliate commission credit (Live WP Bridge handles this atomically in MySQL /surf/complete)
+  const applyLocalSurfAndReferralCredit = useCallback(
+    (earnedPoints: number, hitsIncrement: number, durationIncrement: number) => {
+      const snapshot = currentUserRef.current;
+      const commission = calculateReferralCommission(earnedPoints);
+      const isLocalMode = !wpAuthService.isLiveBridgeActive();
+      const hasReferrer = Boolean(snapshot.referredByUserId || snapshot.referredByCode);
+
+      setUser((prev) => ({
+        ...prev,
+        points: Number((prev.points + earnedPoints).toFixed(2)),
+        totalHitsGiven: prev.totalHitsGiven + hitsIncrement,
+        dailySurfedSeconds: prev.dailySurfedSeconds + durationIncrement,
+        referralCommissionGenerated:
+          isLocalMode && hasReferrer && commission > 0
+            ? Number(((prev.referralCommissionGenerated ?? 0) + commission).toFixed(2))
+            : prev.referralCommissionGenerated,
+      }));
+
+      if (isLocalMode) {
+        const refCodeUpper = (snapshot.referredByCode || '').trim().toUpperCase();
+        setAllUsers((users) =>
+          users.map((u) => {
+            if (u.id === snapshot.id) {
+              return {
+                ...u,
+                points: Number((u.points + earnedPoints).toFixed(2)),
+                totalHitsGiven: u.totalHitsGiven + hitsIncrement,
+                dailySurfedSeconds: u.dailySurfedSeconds + durationIncrement,
+                referralCommissionGenerated:
+                  hasReferrer && commission > 0
+                    ? Number(((u.referralCommissionGenerated ?? 0) + commission).toFixed(2))
+                    : u.referralCommissionGenerated,
+              };
+            }
+            if (
+              hasReferrer &&
+              commission > 0 &&
+              u.status !== 'suspended' &&
+              ((snapshot.referredByUserId && u.id === snapshot.referredByUserId) ||
+                (refCodeUpper && u.referralCode.trim().toUpperCase() === refCodeUpper))
+            ) {
+              return {
+                ...u,
+                points: Number((u.points + commission).toFixed(2)),
+                referralPointsEarned: Number((u.referralPointsEarned + commission).toFixed(2)),
+              };
+            }
+            return u;
+          })
+        );
+      }
+    },
+    []
+  );
+
   // Handlers for Surfing & Points
   const handleAwardPoints = (earnedPoints: number, _siteTitle: string) => {
     lastEarnedPointsRef.current = earnedPoints;
-    setUser((prev) => ({
-      ...prev,
-      points: Number((prev.points + earnedPoints).toFixed(2)),
-      totalHitsGiven: prev.totalHitsGiven + 1,
-      dailySurfedSeconds: prev.dailySurfedSeconds + 30,
-    }));
+    applyLocalSurfAndReferralCredit(earnedPoints, 1, 30);
   };
 
   const handleDeductSitePoints = (siteId: string, cost: number) => {
@@ -615,12 +681,7 @@ export default function App() {
           const totalDuration = freshCredits.reduce((sum, c) => sum + c.durationSec, 0);
 
           lastEarnedPointsRef.current = freshCredits[freshCredits.length - 1].earnedPoints;
-          setUser((prev) => ({
-            ...prev,
-            points: Number((prev.points + totalEarned).toFixed(2)),
-            totalHitsGiven: prev.totalHitsGiven + freshCredits.length,
-            dailySurfedSeconds: prev.dailySurfedSeconds + totalDuration,
-          }));
+          applyLocalSurfAndReferralCredit(totalEarned, freshCredits.length, totalDuration);
 
           setCommunityWebsites((prev) =>
             prev.map((site) => {
@@ -1008,18 +1069,56 @@ export default function App() {
           brandLogo={brandLogo}
           isLiveConnected={wpAuthService.isLiveBridgeActive()}
           initialScrollToAuth={landingScrollToAuth}
+          initialReferralCode={capturedReferralCode}
           onEnterWorkspace={handleEnterWorkspace}
-          onAuthenticatedUser={(authedUser) => {
-            setUser(authedUser);
-            setAllUsers((prev) => {
-              const exists = prev.some((u) => u.email === authedUser.email);
-              return exists
-                ? prev.map((u) => (u.email === authedUser.email ? authedUser : u))
-                : [authedUser, ...prev];
-            });
+          onAuthenticatedUser={(authedUser, meta) => {
             if (wpAuthService.isLiveBridgeActive()) {
+              setUser(authedUser);
+              setAllUsers((prev) => {
+                const exists = prev.some((u) => u.email === authedUser.email);
+                return exists
+                  ? prev.map((u) => (u.email === authedUser.email ? authedUser : u))
+                  : [authedUser, ...prev];
+              });
               syncFromWordPressBridge();
+              return;
             }
+
+            const refCode = sanitizeReferralCode(meta?.referralCode || authedUser.referredByCode);
+            const matchedReferrer =
+              meta?.isNewRegistration && refCode
+                ? allUsers.find(
+                    (candidate) =>
+                      candidate.id !== authedUser.id &&
+                      candidate.email.toLowerCase() !== authedUser.email.toLowerCase() &&
+                      candidate.referralCode.trim().toUpperCase() === refCode
+                  )
+                : undefined;
+
+            const finalUser: UserProfile = matchedReferrer
+              ? {
+                  ...authedUser,
+                  referredByCode: matchedReferrer.referralCode,
+                  referredByUserId: matchedReferrer.id,
+                  referralCommissionGenerated: authedUser.referralCommissionGenerated ?? 0,
+                }
+              : authedUser;
+
+            setUser(finalUser);
+            setAllUsers((prev) => {
+              const updatedList = prev.map((u) => {
+                if (u.email === finalUser.email) return finalUser;
+                if (matchedReferrer && u.id === matchedReferrer.id) {
+                  return {
+                    ...u,
+                    referredCount: (u.referredCount || 0) + 1,
+                  };
+                }
+                return u;
+              });
+              const exists = prev.some((u) => u.email === finalUser.email);
+              return exists ? updatedList : [finalUser, ...updatedList];
+            });
           }}
         />
       </Suspense>
@@ -1211,7 +1310,13 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'referral' && <ReferralView user={user} />}
+          {currentTab === 'referral' && (
+            <ReferralView
+              user={user}
+              allUsers={allUsers}
+              onRefreshUser={syncFromWordPressBridge}
+            />
+          )}
 
           {currentTab === 'users' && user.role === 'admin' && (
             <UserManagementView

@@ -3,7 +3,7 @@
  * Plugin Name: Trafik WP Bridge
  * Plugin URI: https://trafik.velocity.web.id
  * Description: Menjembatani aplikasi Trafik (React SPA) dengan database MySQL/MariaDB & autentikasi pengguna WordPress via REST API (/wp-json/trafik/v1).
- * Version: 1.5.0
+ * Version: 1.6.0
  * Author: Velocity Digital
  * Author URI: https://velocity.web.id
  * License: GPLv2 or later
@@ -14,8 +14,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('TRAFIK_BRIDGE_VERSION', '1.5.0');
-define('TRAFIK_BRIDGE_DB_VERSION', '1.5.0');
+define('TRAFIK_BRIDGE_VERSION', '1.6.0');
+define('TRAFIK_BRIDGE_DB_VERSION', '1.6.0');
 
 /**
  * 1. ACTIVATION & DATABASE SCHEMA (MySQL / MariaDB)
@@ -344,6 +344,28 @@ function trafik_bridge_init_user_meta_if_needed($user_id, $wp_user = null) {
     }
 }
 
+function trafik_bridge_sanitize_referral_code($raw) {
+    $clean = strtoupper(preg_replace('/[^A-Za-z0-9_-]/', '', trim((string) $raw)));
+    return substr($clean, 0, 32);
+}
+
+function trafik_bridge_find_user_id_by_referral_code($code) {
+    $clean = trafik_bridge_sanitize_referral_code($code);
+    if ($clean === '') {
+        return 0;
+    }
+    $matches = get_users([
+        'meta_key'   => 'tn_referral_code',
+        'meta_value' => $clean,
+        'number'     => 1,
+        'fields'     => 'ID',
+    ]);
+    if (!empty($matches)) {
+        return (int) $matches[0];
+    }
+    return 0;
+}
+
 function trafik_bridge_format_user($wp_user) {
     $uid = (int) $wp_user->ID;
     trafik_bridge_init_user_meta_if_needed($uid, $wp_user);
@@ -351,30 +373,34 @@ function trafik_bridge_format_user($wp_user) {
     $is_admin = user_can($wp_user, 'manage_options');
     $membership = get_user_meta($uid, 'tn_membership', true) ?: 'gratis';
     $points = floatval(get_user_meta($uid, 'tn_traffic_points', true));
+    $referred_by_uid = intval(get_user_meta($uid, 'tn_referred_by_user_id', true) ?: 0);
 
     return [
-        'id'                   => 'wp_' . $uid,
-        'wpUserId'             => $uid,
-        'name'                 => $wp_user->display_name ?: $wp_user->user_login,
-        'email'                => $wp_user->user_email,
-        'role'                 => $is_admin ? 'admin' : 'user',
-        'status'               => get_user_meta($uid, 'tn_status', true) ?: 'active',
-        'suspendReason'        => get_user_meta($uid, 'tn_suspend_reason', true) ?: '',
-        'city'                 => get_user_meta($uid, 'tn_city', true) ?: 'Indonesia',
-        'points'               => round($points, 2),
-        'membership'           => $membership,
-        'surfRatio'            => floatval(get_user_meta($uid, 'tn_surf_ratio', true) ?: ($membership === 'pro_nusantara' ? 1.0 : 0.7)),
-        'totalHitsGiven'       => intval(get_user_meta($uid, 'tn_total_hits_given', true) ?: 0),
-        'totalHitsReceived'    => intval(get_user_meta($uid, 'tn_total_hits_received', true) ?: 0),
-        'dailySurfedSeconds'   => intval(get_user_meta($uid, 'tn_daily_surfed_seconds', true) ?: 0),
-        'dailyTargetSeconds'   => intval(get_user_meta($uid, 'tn_daily_target_seconds', true) ?: 1800),
-        'streakDays'           => intval(get_user_meta($uid, 'tn_streak_days', true) ?: 1),
-        'referralCode'         => get_user_meta($uid, 'tn_referral_code', true) ?: ('WP-' . $uid),
-        'referredCount'        => intval(get_user_meta($uid, 'tn_referred_count', true) ?: 0),
-        'referralPointsEarned' => floatval(get_user_meta($uid, 'tn_referral_points_earned', true) ?: 0),
-        'websiteSlots'         => intval(get_user_meta($uid, 'tn_website_slots', true) ?: ($membership === 'pro_nusantara' ? 20 : 3)),
-        'joinedDate'           => substr($wp_user->user_registered, 0, 10),
-        'lastActive'           => get_user_meta($uid, 'tn_last_active', true) ?: 'Aktif di WordPress MySQL',
+        'id'                          => 'wp_' . $uid,
+        'wpUserId'                    => $uid,
+        'name'                        => $wp_user->display_name ?: $wp_user->user_login,
+        'email'                       => $wp_user->user_email,
+        'role'                        => $is_admin ? 'admin' : 'user',
+        'status'                      => get_user_meta($uid, 'tn_status', true) ?: 'active',
+        'suspendReason'               => get_user_meta($uid, 'tn_suspend_reason', true) ?: '',
+        'city'                        => get_user_meta($uid, 'tn_city', true) ?: 'Indonesia',
+        'points'                      => round($points, 2),
+        'membership'                  => $membership,
+        'surfRatio'                   => floatval(get_user_meta($uid, 'tn_surf_ratio', true) ?: ($membership === 'pro_nusantara' ? 1.0 : 0.7)),
+        'totalHitsGiven'              => intval(get_user_meta($uid, 'tn_total_hits_given', true) ?: 0),
+        'totalHitsReceived'           => intval(get_user_meta($uid, 'tn_total_hits_received', true) ?: 0),
+        'dailySurfedSeconds'          => intval(get_user_meta($uid, 'tn_daily_surfed_seconds', true) ?: 0),
+        'dailyTargetSeconds'          => intval(get_user_meta($uid, 'tn_daily_target_seconds', true) ?: 1800),
+        'streakDays'                  => intval(get_user_meta($uid, 'tn_streak_days', true) ?: 1),
+        'referralCode'                => get_user_meta($uid, 'tn_referral_code', true) ?: ('WP-' . $uid),
+        'referredCount'               => intval(get_user_meta($uid, 'tn_referred_count', true) ?: 0),
+        'referralPointsEarned'        => round(floatval(get_user_meta($uid, 'tn_referral_points_earned', true) ?: 0), 2),
+        'referredByCode'              => get_user_meta($uid, 'tn_referred_by_code', true) ?: '',
+        'referredByUserId'            => $referred_by_uid > 0 ? ('wp_' . $referred_by_uid) : '',
+        'referralCommissionGenerated' => round(floatval(get_user_meta($uid, 'tn_referral_commission_generated', true) ?: 0), 2),
+        'websiteSlots'                => intval(get_user_meta($uid, 'tn_website_slots', true) ?: ($membership === 'pro_nusantara' ? 20 : 3)),
+        'joinedDate'                  => substr($wp_user->user_registered, 0, 10),
+        'lastActive'                  => get_user_meta($uid, 'tn_last_active', true) ?: 'Aktif di WordPress MySQL',
     ];
 }
 
@@ -1059,11 +1085,12 @@ add_action('rest_api_init', function () {
                 ]);
             }
 
-            $params   = $request->get_json_params() ?: $request->get_params();
-            $name     = sanitize_text_field($params['name'] ?? '');
-            $email    = sanitize_email($params['email'] ?? '');
-            $password = $params['password'] ?? '';
-            $city     = sanitize_text_field($params['city'] ?? 'Indonesia');
+            $params        = $request->get_json_params() ?: $request->get_params();
+            $name          = sanitize_text_field($params['name'] ?? '');
+            $email         = sanitize_email($params['email'] ?? '');
+            $password      = $params['password'] ?? '';
+            $city          = sanitize_text_field($params['city'] ?? 'Indonesia');
+            $referral_code = trafik_bridge_sanitize_referral_code($params['referralCode'] ?? '');
 
             if (empty($email) || !is_email($email) || strlen($password) < 6) {
                 return new WP_Error('invalid_registration', 'Email valid dan password minimal 6 karakter diperlukan.', ['status' => 400]);
@@ -1092,6 +1119,21 @@ add_action('rest_api_init', function () {
             update_user_meta($user_id, 'tn_city', $city);
             update_user_meta($user_id, 'tn_last_active', current_time('mysql'));
             $wp_user = get_user_by('id', $user_id);
+            trafik_bridge_init_user_meta_if_needed($user_id, $wp_user);
+
+            // Referral attribution (prevent self-referral & verify referrer exists)
+            if ($referral_code !== '') {
+                $referrer_id = trafik_bridge_find_user_id_by_referral_code($referral_code);
+                if ($referrer_id > 0 && $referrer_id !== (int) $user_id) {
+                    update_user_meta($user_id, 'tn_referred_by_user_id', $referrer_id);
+                    update_user_meta($user_id, 'tn_referred_by_code', $referral_code);
+                    update_user_meta($user_id, 'tn_referral_commission_generated', 0);
+
+                    $current_ref_count = intval(get_user_meta($referrer_id, 'tn_referred_count', true) ?: 0);
+                    update_user_meta($referrer_id, 'tn_referred_count', $current_ref_count + 1);
+                }
+            }
+
             $token = trafik_bridge_issue_token($user_id);
 
             return rest_ensure_response([
@@ -1554,6 +1596,27 @@ add_action('rest_api_init', function () {
             // Atomic O(1) daily rollup write-through for surfer's 7-day trend chart
             trafik_bridge_record_daily_stat($uid, $earned, 0, 0.0, 1);
 
+            // Lifetime 15% Affiliate Commission Payout (without deducting from surfer's earned points)
+            $referral_commission_paid = 0.0;
+            $referrer_id = intval(get_user_meta($uid, 'tn_referred_by_user_id', true) ?: 0);
+            if ($referrer_id > 0 && $referrer_id !== $uid && $earned > 0) {
+                $referrer_user = get_user_by('id', $referrer_id);
+                $referrer_status = get_user_meta($referrer_id, 'tn_status', true) ?: 'active';
+                if ($referrer_user && $referrer_status !== 'suspended') {
+                    $commission = max(0.01, round($earned * 0.15, 2));
+                    $ref_points = floatval(get_user_meta($referrer_id, 'tn_traffic_points', true));
+                    $ref_earned = floatval(get_user_meta($referrer_id, 'tn_referral_points_earned', true));
+                    $gen_total  = floatval(get_user_meta($uid, 'tn_referral_commission_generated', true));
+
+                    update_user_meta($referrer_id, 'tn_traffic_points', round($ref_points + $commission, 2));
+                    update_user_meta($referrer_id, 'tn_referral_points_earned', round($ref_earned + $commission, 2));
+                    update_user_meta($uid, 'tn_referral_commission_generated', round($gen_total + $commission, 2));
+
+                    trafik_bridge_record_daily_stat($referrer_id, $commission, 0, 0.0, 0);
+                    $referral_commission_paid = $commission;
+                }
+            }
+
             // Deduct campaign points in MySQL
             $updated_campaign = null;
             if (!empty($site_id)) {
@@ -1589,9 +1652,85 @@ add_action('rest_api_init', function () {
             }
 
             return rest_ensure_response([
-                'success'  => true,
-                'user'     => trafik_bridge_format_user(get_user_by('id', $uid)),
-                'campaign' => $updated_campaign,
+                'success'                => true,
+                'user'                   => trafik_bridge_format_user(get_user_by('id', $uid)),
+                'campaign'               => $updated_campaign,
+                'referralCommissionPaid' => $referral_commission_paid,
+            ]);
+        },
+    ]);
+
+    // Real-Time Affiliate & Referral List for Current Authenticated User (GET /referrals)
+    register_rest_route($ns, '/referrals', [
+        'methods'             => 'GET',
+        'permission_callback' => 'trafik_bridge_permission_user',
+        'callback'            => function (WP_REST_Request $request) {
+            $user = trafik_bridge_get_current_user($request);
+            $uid  = (int) $user->ID;
+            trafik_bridge_init_user_meta_if_needed($uid, $user);
+
+            $referred_users = get_users([
+                'meta_key'   => 'tn_referred_by_user_id',
+                'meta_value' => $uid,
+                'orderby'    => 'registered',
+                'order'      => 'DESC',
+                'number'     => 100,
+            ]);
+
+            $today_prefix = substr(current_time('mysql'), 0, 10);
+            $now_ts       = time();
+            $active_today = 0;
+            $records      = [];
+
+            foreach ($referred_users as $ref_user) {
+                $rid         = (int) $ref_user->ID;
+                $last_active = (string) (get_user_meta($rid, 'tn_last_active', true) ?: '');
+                $last_ts     = intval(get_user_meta($rid, 'tn_last_seen_ts', true) ?: 0);
+                $hits_given  = intval(get_user_meta($rid, 'tn_total_hits_given', true) ?: 0);
+                $commission  = round(floatval(get_user_meta($rid, 'tn_referral_commission_generated', true) ?: 0), 2);
+                $status_meta = get_user_meta($rid, 'tn_status', true) ?: 'active';
+
+                $is_active_today = (
+                    ($last_ts > 0 && ($now_ts - $last_ts) <= 86400) ||
+                    ($last_active !== '' && strpos($last_active, $today_prefix) === 0)
+                ) && $status_meta !== 'suspended';
+
+                if ($is_active_today) {
+                    $active_today++;
+                }
+
+                $status_label = $status_meta === 'suspended'
+                    ? 'Ditangguhkan'
+                    : ($is_active_today && $hits_given > 0
+                        ? 'Aktif Berselancar'
+                        : ($is_active_today ? 'Aktif Hari Ini' : 'Belum Aktif'));
+
+                $records[] = [
+                    'id'               => 'wp_' . $rid,
+                    'name'             => $ref_user->display_name ?: $ref_user->user_login,
+                    'city'             => get_user_meta($rid, 'tn_city', true) ?: 'Indonesia',
+                    'joinedDate'       => substr($ref_user->user_registered, 0, 10),
+                    'commissionEarned' => $commission,
+                    'totalHitsGiven'   => $hits_given,
+                    'isActiveToday'    => $is_active_today,
+                    'statusLabel'      => $status_label,
+                    'lastActive'       => $last_active ?: 'Baru mendaftar',
+                ];
+            }
+
+            $actual_count = count($records);
+            if ($actual_count !== intval(get_user_meta($uid, 'tn_referred_count', true) ?: 0)) {
+                update_user_meta($uid, 'tn_referred_count', $actual_count);
+            }
+
+            return rest_ensure_response([
+                'referralCode'         => get_user_meta($uid, 'tn_referral_code', true) ?: ('WP-' . $uid),
+                'commissionRate'       => 0.15,
+                'referredCount'        => $actual_count,
+                'activeTodayCount'     => $active_today,
+                'referralPointsEarned' => round(floatval(get_user_meta($uid, 'tn_referral_points_earned', true) ?: 0), 2),
+                'referredByCode'       => get_user_meta($uid, 'tn_referred_by_code', true) ?: '',
+                'referrals'            => $records,
             ]);
         },
     ]);
